@@ -1765,10 +1765,14 @@ class MainActivity : ComponentActivity() {
         val isVivo = vendor.contains("vivo") || vendor.contains("iqoo")
         val isMoto = vendor.contains("motorola")
         val gkiImage = kernelVersion.contains("6.1.157-android14-11-gb3d4cdadf339-ab16160610")
-        val kernelOk = kernelVersion.contains("6.1.145") || (isMoto && kernelVersion.contains("6.1.157")) || gkiImage
-        if ((isVivo || isMoto || gkiImage) && kernelOk) return
+        /* Kernels with a shipped symbol table are supported regardless of
+         * brand: the offsets are already exact for that build. */
+        val builtinSyms = BUILTIN_SYMS.containsKey(kernelVersion)
+        val kernelOk = builtinSyms || kernelVersion.contains("6.1.145") ||
+            (isMoto && kernelVersion.contains("6.1.157")) || gkiImage
+        if ((isVivo || isMoto || gkiImage || builtinSyms) && kernelOk) return
         val reasons = buildList {
-            if (!isVivo && !isMoto)
+            if (!isVivo && !isMoto && !builtinSyms)
                 add("Not a vivo / iQOO / Motorola device (${brand.ifBlank { manufacturer }})")
             if (!kernelOk) add("Kernel is not supported ($kernelVersion)")
         }
@@ -1777,7 +1781,7 @@ class MainActivity : ComponentActivity() {
         notice = Notice(
             "Device notice",
             buildString {
-                append("This tool only fits vivo / iQOO models with kernel 6.1.145, the Motorola Edge 50 Ultra with kernel 6.1.157, or any device running the identical GKI kernel image (6.1.157-android14-11-gb3d4cdadf339-ab16160610).\n\n")
+                append("This tool only fits vivo / iQOO models with kernel 6.1.145, the Motorola Edge 50 Ultra with kernel 6.1.157, any device running the identical GKI kernel image (6.1.157-android14-11-gb3d4cdadf339-ab16160610), or a device whose kernel build ships a built-in symbol table.\n\n")
                 append("Detected:\n· ")
                 append(reasons.joinToString("\n· "))
                 append("\n\nYou can still continue, but privilege escalation will most likely fail, ")
