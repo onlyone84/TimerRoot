@@ -139,8 +139,13 @@ family, or a different kernel version entirely — see the
 The dropdown (and the handoff script) knows these managers — install one,
 pick it or use *Auto-detect*:
 
-KernelSU, KernelSU-Next, SukiSU Ultra, BakaSU, ReSukiSU (old package
+KernelSU, KernelSU-Next, SukiSU Ultra, SukiSU Nova, BakaSU, ReSukiSU (old package
 name), SakiSU, FinaSU, 7kimisu (two package ids), vivoKSU.
+
+The last entry, **Custom ksud (upload)**, takes a `ksud` binary of your
+choice: pick it in the app and the handoff uses that file instead of
+extracting one from a manager APK, so any root manager can be handed off
+to without being on the known list.
 
 ## Requirements
 

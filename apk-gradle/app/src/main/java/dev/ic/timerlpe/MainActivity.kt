@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
 import android.os.IBinder
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -66,6 +67,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
@@ -192,6 +194,9 @@ class MainActivity : ComponentActivity() {
     private var selinuxText by mutableStateOf("Unknown")
     private var ksuIndex by mutableStateOf(0)
     private var safeMode by mutableStateOf(false)
+    /* Display name of the user-picked ksud file for the "Custom ksud"
+     * dropdown entry; the binary itself lives in filesDir/custom_ksud. */
+    private var customKsudName by mutableStateOf("")
     private var tab by mutableStateOf(AppTab.HOME)
     private var showManual by mutableStateOf(false)
     private var runStage by mutableStateOf("")
@@ -291,6 +296,38 @@ class MainActivity : ComponentActivity() {
         parseSelected(uri)
     }
 
+    /* Custom ksud: copy the picked file into the app's private storage so
+     * the shell relay can push it on the next run, and remember its name
+     * for the dropdown summary. */
+    private val customKsudPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) {
+            addLog("[custom ksud] cancelled")
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val name = withContext(Dispatchers.IO) { copyCustomKsud(uri) }
+            if (name == null) {
+                addLog("[custom ksud] could not read the selected file")
+            } else {
+                customKsudName = name
+                prefs.edit().putString("custom_ksud_name", name).apply()
+                addLog("[custom ksud] saved: $name")
+            }
+        }
+    }
+
+    private fun copyCustomKsud(uri: Uri): String? = runCatching {
+        val target = File(filesDir, "custom_ksud")
+        contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { out -> input.copyTo(out) }
+        } ?: return@runCatching null
+        if (target.length() <= 0L) return@runCatching null
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            ?: uri.lastPathSegment ?: "custom_ksud"
+        "$name (${target.length() / 1024} KB)"
+    }.getOrNull()
+
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             service = IIcService.Stub.asInterface(binder)
@@ -344,6 +381,7 @@ class MainActivity : ComponentActivity() {
         refreshAuth()
         ksuIndex = prefs.getInt("ksu_index", 0).coerceIn(0, KSU_NAMES.lastIndex)
         safeMode = prefs.getBoolean("safe_mode", false)
+        customKsudName = prefs.getString("custom_ksud_name", "") ?: ""
         betaChannel = prefs.getBoolean("beta_channel", false)
         kernelVersion = runCatching { android.system.Os.uname().release }.getOrDefault("Unknown")
         deviceModel = resolveDeviceName()
@@ -610,6 +648,22 @@ class MainActivity : ComponentActivity() {
                                         prefs.edit().putInt("ksu_index", it).apply()
                                     }
                                 )
+                                if (KSU_PKGS[ksuIndex] == CUSTOM_KSUD) {
+                                    HorizontalDivider()
+                                    ArrowPreference(
+                                        title = "Custom ksud file",
+                                        summary = customKsudName.ifEmpty { "Tap to pick a ksud binary" },
+                                        onClick = { customKsudPicker.launch(arrayOf("*/*")) },
+                                        startAction = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Upload,
+                                                contentDescription = null,
+                                                modifier = Modifier.padding(end = 6.dp),
+                                                tint = COUITheme.colorScheme.onBackground
+                                            )
+                                        }
+                                    )
+                                }
                                 HorizontalDivider()
                                 SwitchPreference(
                                     title = "Safe mode",
@@ -1566,9 +1620,9 @@ class MainActivity : ComponentActivity() {
     /* The manager candidate chain in one place, so the post-run
      * heads-up notification resolves the same package as the open. */
     private fun installedKsuPkg(): String? {
-        val selected = KSU_PKGS[ksuIndex]
+        val selected = KSU_PKGS[ksuIndex].takeUnless { it == CUSTOM_KSUD } ?: ""
         return (if (selected.isNotEmpty()) listOf(selected) else emptyList())
-            .plus(KSU_PKGS.filter { it.isNotEmpty() })
+            .plus(KSU_PKGS.filter { it.isNotEmpty() && it != CUSTOM_KSUD })
             /* The installed manager is the spoof build under a
      * randomized package id that intentionally is not part of
      * the dropdown list; try it last. */
@@ -1844,6 +1898,12 @@ class MainActivity : ComponentActivity() {
         val s = requireService("run") ?: return
         val selectedPkg = KSU_PKGS[ksuIndex]
         val selectedName = KSU_NAMES[ksuIndex]
+        val customMode = selectedPkg == CUSTOM_KSUD
+        val customFile = File(filesDir, "custom_ksud")
+        if (customMode && !customFile.exists()) {
+            addLog("[run] no custom ksud file picked yet - tap \"Custom ksud file\" first")
+            return
+        }
         val safe = safeMode
         val stamp = (System.currentTimeMillis() / 1000).toString()
         val bin = "$TMP/ic-timer-a$stamp"
@@ -1892,8 +1952,8 @@ class MainActivity : ComponentActivity() {
                      * not only from the app: package visibility would hide
                      * every manager from an app targeting Android 11+. */
                     val shellPkgs = installedPackagesShell(s)
-                    val selectedOk = managerPresent(selectedPkg, shellPkgs)
-                    if (KSU_PKGS.none { managerPresent(it, shellPkgs) } &&
+                    val selectedOk = customMode || managerPresent(selectedPkg, shellPkgs)
+                    if (KSU_PKGS.none { it != CUSTOM_KSUD && managerPresent(it, shellPkgs) } &&
                         !managerPresent("kqvdie.zeykvw.hpbcyd", shellPkgs)) {
                         addLogOnMain("[run] no KSU manager installed - proof mode without handoff")
                     }
@@ -1901,8 +1961,8 @@ class MainActivity : ComponentActivity() {
                      * tries every installed manager anyway.  When the selected
                      * one is missing, fall back to auto-detect instead of
                      * refusing a run that would actually have succeeded. */
-                    val ksuPkg = if (selectedPkg.isEmpty() || selectedOk) selectedPkg else ""
-                    if (selectedPkg.isNotEmpty() && !selectedOk) {
+                    val ksuPkg = if (customMode) "" else if (selectedPkg.isEmpty() || selectedOk) selectedPkg else ""
+                    if (!customMode && selectedPkg.isNotEmpty() && !selectedOk) {
                         addLogOnMain(
                             "[run] the selected manager \"$selectedName\" ($selectedPkg) is not installed, " +
                                 "falling back to an installed manager automatically"
@@ -1925,8 +1985,8 @@ class MainActivity : ComponentActivity() {
                         managerPresent("kqvdie.zeykvw.hpbcyd", shellPkgs) -> "kqvdie.zeykvw.hpbcyd"
                         else -> ""
                     }
-                    val anyManager = ksuPkg.isNotEmpty() ||
-                        KSU_PKGS.any { it.isNotEmpty() && managerPresent(it, shellPkgs) } ||
+                    val anyManager = customMode || ksuPkg.isNotEmpty() ||
+                        KSU_PKGS.any { it.isNotEmpty() && it != CUSTOM_KSUD && managerPresent(it, shellPkgs) } ||
                         managerPresent("kqvdie.zeykvw.hpbcyd", shellPkgs)
                     val payload =
                         "rm -f /data/adb/ksud /data/adb/ksu/bin/busybox /data/adb/ksu/bin/bootctl /data/adb/ksu/bin/resetprop /data/local/tmp/proof.log 2>/dev/null; " +
@@ -1947,6 +2007,29 @@ class MainActivity : ComponentActivity() {
                     s.truncate(bin)
                     push(s, "ic-timer", bin)
                     s.makeExec(bin)
+
+                    /* Custom ksud: relay the picked binary into the shell
+                     * area and point the handoff script at it. */
+                    var runEnv = extraEnv
+                    if (customMode) {
+                        val customDst = "$TMP/ic-custom-ksud"
+                        s.truncate(customDst)
+                        customFile.inputStream().use { input ->
+                            var off = 0
+                            val buf = ByteArray(CHUNK)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                s.put(customDst, off, if (n == buf.size) buf else buf.copyOf(n))
+                                off += n
+                            }
+                        }
+                        s.makeExec(customDst)
+                        runEnv += "\nIC_CUSTOM_KSUD=$customDst"
+                        addLogOnMain(
+                            "[run] custom ksud pushed (${customFile.length() / 1024} KB): $customKsudName"
+                        )
+                    }
 
                     s.truncate(handoff)
                     push(s, "ksu_handoff.sh", handoff)
@@ -1977,7 +2060,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     s.truncate(logFile)
-                    val r = s.start(script, bin, logFile, ATTEMPTS, payload, extraEnv)
+                    val r = s.start(script, bin, logFile, ATTEMPTS, payload, runEnv)
                     markRunBoot()
                     addLogOnMain(
                         "[run] scheme: $SCHEME_ASSET  KSU: ${KSU_NAMES[ksuIndex]}\n$r"
@@ -3736,18 +3819,24 @@ class MainActivity : ComponentActivity() {
 
         private val KSU_NAMES = listOf(
             "Auto-detect", "KernelSU", "KernelSU-Next", "SukiSU Ultra",
-            "BakaSU", "ReSukiSU (old pkg name)", "SakiSU", "FinaSU", "7kimisu",
-            "7kimisu (alternate pkg name)", "vivoKSU"
+            "SukiSU Nova", "BakaSU", "ReSukiSU (old pkg name)", "SakiSU",
+            "FinaSU", "7kimisu", "7kimisu (alternate pkg name)", "vivoKSU",
+            "Custom ksud (upload)"
         )
+        /* Sentinel dropdown entry: the ksud binary comes from the file the
+         * user picked, not from an installed manager APK. */
+        private const val CUSTOM_KSUD = "custom-ksud"
         /* Keep this list in step with KNOWN in assets/ksu_handoff.sh: the
          * script can only hand off to managers it knows, so a manager that
          * is missing here is also unreachable there. 7kimisu ships two ids. */
         private val KSU_PKGS = listOf(
             "",
             "me.weishu.kernelsu", "com.rifsxd.ksunext", "com.sukisu.ultra",
+            "com.sukisu.nova",
             "org.bakasu.bakasu", "com.resukisu.resukisu",
             "com.sakisu.sakisu", "me.yuki.fina", "com.sevenk.core",
-            "com.sevenkimimasy.love", "me.inkdye.vivoksu"
+            "com.sevenkimimasy.love", "me.inkdye.vivoksu",
+            CUSTOM_KSUD
         )
         /** Selecting one id of a two-id manager also accepts the other id. */
         private val KSU_ALIASES = mapOf(
