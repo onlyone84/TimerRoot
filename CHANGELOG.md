@@ -6,6 +6,10 @@ by the release workflow. Newest first.
 
 ## Unreleased
 
+- **ASUS ROG Phone 8 (AI2401_D) built-in offsets**: the symbol table for
+  kernel `6.1.157-android14-11-geadf9a793a09-ab15952308` ships as an asset
+  and is pushed automatically on a matching kernel, so no boot.img parse
+  step is needed before a run.
 - **SukiSU Nova** added to the ROOT manager dropdown (and to the
   handoff script's known-manager list, package `com.sukisu.nova`).
 - **Custom ksud**: a new dropdown entry lets you pick any `ksud`

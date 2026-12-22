@@ -2035,6 +2035,15 @@ class MainActivity : ComponentActivity() {
                     push(s, "ksu_handoff.sh", handoff)
                     s.makeExec(handoff)
 
+                    /* Built-in symbol table for this kernel: push it before
+                     * the preflight so no manual boot.img parse is needed. */
+                    BUILTIN_SYMS[kernelVersion]?.let { asset ->
+                        val syms = "$TMP/ic-syms.txt"
+                        s.truncate(syms)
+                        push(s, asset, syms)
+                        addLogOnMain("[syms] built-in table pushed for $kernelVersion")
+                    }
+
                     /* Preflight: ask the core whether this build has offsets
                      * (built-in anchor table / kallsyms / ic-syms.txt).  A run
                      * without them cannot do anything but fail, so stop here
@@ -3815,6 +3824,14 @@ class MainActivity : ComponentActivity() {
          * code says (the manager autostart can still fail afterwards). */
         private val ROOT_PROOF_MARKERS = listOf(
             "LPE-PROOF", "uid=0(root)", "module resident"
+        )
+
+        /* Built-in symbol tables for kernels we ship offsets for: the run
+         * pushes the matching table to /data/local/tmp/ic-syms.txt, so the
+         * preflight finds offsets without a manual boot.img parse.  Keyed
+         * by the exact `uname -r` build string. */
+        private val BUILTIN_SYMS = mapOf(
+            "6.1.157-android14-11-geadf9a793a09-ab15952308" to "ic-syms-asus_ai2401.txt"
         )
 
         private val KSU_NAMES = listOf(
